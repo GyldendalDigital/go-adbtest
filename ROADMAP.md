@@ -1,8 +1,9 @@
 # go-adbtest Roadmap
 
-Checked items below are implemented locally. The feature build, examples,
+Checked items below are implemented on `master`. The feature build, examples,
 documentation, council review, and local release validation are complete
-through Phase 10. Host Android tooling and a debuggable fixture were found
+through Phase 10, and Phases 11 and 12 were merged with PR #4 on 2026-11-30.
+Host Android tooling and a debuggable fixture were found
 outside the initial workspace sandbox; Phase 9 bounded live work when the
 existing AVDs caused unacceptable host pressure, and Phase 10 deliberately
 used deterministic no-emulator validation. Detailed status lives in

@@ -194,18 +194,19 @@ socket/forward ownership, current emulator GPU defaults, and all lint findings.
 | 2026-08-03 | Completed final M10 validation | Full race tests with coverage, vet, lint with and without the integration tag, native and Windows builds, tagged example, module tidy/verify, formatting, YAML parsing, diff checks, and govulncheck pass; final council and API audits have no unresolved blockers |
 | 2026-08-25 | Added the disk-capacity preflight | Characterized the untested AVD metadata resolution paths, moved them to `internal/androidsdk` behind `AVDConfig`, and added `checkDiskSpace`; the emulator's 1.2x userdata requirement and its creation-only semantics were measured against emulator 36.6.11.0 rather than inferred, and CI now cross-compiles the build-tagged hosts |
 | 2026-08-25 | Closed the code-council findings | The 1.2x multiplier, the 6 GiB floor and its exact 6143M/6144M/6145M boundary, the creation-only gate, and the size grammar were all confirmed against emulator 36.6.11.0 by disassembling its space check; the grammar was corrected to mirror the emulator's strictness after `7GiB` and `+7G` were found to be honoured by the emulator but rejected here, which under-reported the requirement |
-
+| 2026-08-26 | Closed the first Copilot review on PR #4 | Commit `59449c6` rounds the requirement up rather than truncating it, keeps the AVD directory on metadata errors, downgrades an unparseable size below API 24 like its siblings, counts only `ErrNotExist` as an uncreated partition, quotes the rerun hint, and narrows the no-AVD warning; the free-space wait is bounded but `statfs` itself cannot be cancelled, which is now documented rather than implied |
 | 2026-08-26 | Attached the emulator's own output to startup failures | The emulator writes every ERROR and FATAL to stdout with stderr at zero bytes, and issues one write(2) per log line over a pipe, so nothing is lost to buffering; capture uses two explicit pipes because os/exec wraps a non-file writer in a copying goroutine that Wait blocks on, measured still blocked 60s after the emulator was reaped because crashpad_handler escapes the process group and session while holding both descriptors |
+| 2026-09-22 | Merged PR #5 into the disk-check branch | The startup-failure diagnostics joined PR #4 instead of reaching `master` on their own |
+| 2026-11-30 | Closed the remaining Copilot findings | Commit `f59cd40` quotes rerun hints in POSIX single quotes, because `$(...)` and backticks still expanded inside the earlier double quotes, and states the 6 GiB minimum as an assumption for pre-API 24 images; all seven review threads were answered and resolved |
+| 2026-11-30 | Merged PR #4 to `master` | Merge commit `6add7c2` carries Phases 11 and 12; the merged branches were deleted locally and on GitHub |
 
 ## Next Action
 
-Phase 11 adds the disk-capacity preflight on `feat/doctor-disk-capacity-check`,
-authorized for push and PR by the maintainer on 2026-08-25. Two related items
-were planned alongside it and are not started: attaching the emulator's own
-startup output to boot failures, since `emulator.Start` currently sends it to
-os.Stdout and returns a bare exit status; and a composite action plus an
-emulator job for this repository's own CI, which today never boots an emulator
-at all.
+Phases 11 and 12 are on `master` as of 2026-11-30. One item planned alongside
+them is not started: a composite action plus an emulator job for this
+repository's own CI, which today never boots an emulator at all. The composite
+action is meant to feed `adbtest doctor` output to an automated disk-freeing
+step, which is why doctor's hints never name a destructive or futile remedy.
 
 A later, separately authorized live integration run should provision and use
 one 720x1280 `small_phone`, non-Play `google_apis` host-native AVD, run
