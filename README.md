@@ -56,11 +56,14 @@ Two figures are worth budgeting for, and they differ by provenance:
 
 Lowering `disk.dataPartition.size` below 6 GiB does not shrink the requirement:
 the emulator raises anything smaller to its own minimum and writes the raised
-value back into `config.ini`.
+value back into `config.ini`. That minimum is unconditional from API 24; below
+it the emulator applies it only behind a feature flag, so for an older image
+doctor reports a shortfall measured against the minimum as a warning rather
+than a failure.
 
 `adbtest doctor --avd NAME` compares that AVD's own configuration against the
 free space where its files live. Without `--avd` it reports free space against
-the smallest requirement any AVD can have, and never fails, because it cannot
+the 7.2 GiB every AVD from API 24 up needs, and never fails, because it cannot
 know which AVD will be booted.
 
 The emulator applies this check only when it **creates** the partition, so an

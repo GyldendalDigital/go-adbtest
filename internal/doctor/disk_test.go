@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -253,6 +254,8 @@ func TestCheckDiskSpaceWillNotFailOnAnUncertainRequirement(t *testing.T) {
 		{"raised on a modern image", "2G", "android-35", Failure},
 		{"unset below the flag", "", "android-23", Warning},
 		{"unset on a modern image", "", "android-35", Failure},
+		{"unparseable below the flag", "banana", "android-23", Warning},
+		{"unparseable on a modern image", "banana", "android-35", Failure},
 		{"configured below the flag", "20G", "android-23", Failure},
 		{"unparseable target", "2G", "android-banana", Failure},
 		{"no target at all", "2G", "", Failure},
@@ -276,6 +279,15 @@ func TestCheckDiskSpaceWillNotFailOnAnUncertainRequirement(t *testing.T) {
 			}
 			if test.want == Warning && report.ExitCode() != 0 {
 				t.Fatalf("ExitCode() = %d, want 0 where the requirement is uncertain", report.ExitCode())
+			}
+			// Copilot review, PR #4: a requirement the check itself treats as
+			// uncertain must not be described as what the emulator will do.
+			if qualified := strings.Contains(result.Detail, "pre-API 24"); qualified != (test.want == Warning) {
+				t.Fatalf("detail %q: qualified as pre-API 24 = %v, want %v", result.Detail, qualified, test.want == Warning)
+			}
+			if test.want == Warning &&
+				(strings.Contains(result.Detail, "(the emulator raises") || strings.Contains(result.Detail, "so it uses its")) {
+				t.Fatalf("detail %q asserts a minimum the emulator may not apply", result.Detail)
 			}
 		})
 	}
@@ -719,14 +731,18 @@ func TestAddWithoutOverflowSaturates(t *testing.T) {
 }
 
 func TestDescribeOriginMatchesTheUnitOfItsMessage(t *testing.T) {
-	if got := describeOrigin(sizeDefaulted, formatMiB); !strings.Contains(got, "MiB") {
-		t.Fatalf("describeOrigin(_, formatMiB) = %q, want a MiB figure", got)
-	}
-	if got := describeOrigin(sizeDefaulted, formatGiB); !strings.Contains(got, "GiB") {
-		t.Fatalf("describeOrigin(_, formatGiB) = %q, want a GiB figure", got)
-	}
-	if got := describeOrigin(sizeConfigured, formatMiB); got != "" {
-		t.Fatalf("describeOrigin(sizeConfigured, _) = %q, want no assumption stated", got)
+	for _, uncertain := range []bool{false, true} {
+		for _, origin := range []sizeOrigin{sizeDefaulted, sizeUnparseable, sizeRaised} {
+			if got := describeOrigin(origin, uncertain, formatMiB); !strings.Contains(got, "MiB") {
+				t.Fatalf("describeOrigin(%v, %v, formatMiB) = %q, want a MiB figure", origin, uncertain, got)
+			}
+			if got := describeOrigin(origin, uncertain, formatGiB); !strings.Contains(got, "GiB") {
+				t.Fatalf("describeOrigin(%v, %v, formatGiB) = %q, want a GiB figure", origin, uncertain, got)
+			}
+		}
+		if got := describeOrigin(sizeConfigured, uncertain, formatMiB); got != "" {
+			t.Fatalf("describeOrigin(sizeConfigured, %v, _) = %q, want no assumption stated", uncertain, got)
+		}
 	}
 }
 
@@ -869,12 +885,35 @@ func TestDoctorCommandQuotesAnAwkwardAVDName(t *testing.T) {
 	if got := doctorCommand("go_test-1.0"); got != "adbtest doctor --avd go_test-1.0" {
 		t.Fatalf("doctorCommand() = %q, want an ordinary name left bare", got)
 	}
-	got := doctorCommand("foo bar")
-	if !strings.Contains(got, `"foo bar"`) {
-		t.Fatalf("doctorCommand() = %q, want the name quoted", got)
+	if got := doctorCommand("foo bar"); got != "adbtest doctor --avd 'foo bar'" {
+		t.Fatalf("doctorCommand() = %q, want the name single-quoted", got)
 	}
-	if strings.Contains(doctorCommand("a;rm -rf /"), "; rm") {
-		t.Fatalf("doctorCommand() emitted an unquoted shell metacharacter")
+}
+
+// The hint is only correct if a shell hands the exact ID back as one argument
+// and expands nothing in it. Double quotes, the previous fix, still ran $(...)
+// and backticks. Every payload here is harmless if quoting ever regresses.
+func TestDoctorCommandSurvivesAShellRoundTrip(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no POSIX shell on this host")
+	}
+	// Stands in for the real binary: fail unless the ID arrived as exactly one
+	// argument, then print it back verbatim.
+	const stub = `adbtest() { [ "$#" -eq 3 ] || exit 3; printf '%s' "$3"; }; `
+	ids := []string{
+		"go_test-1.0", "foo bar", "", "a;echo injected", "x$(echo injected)",
+		"`echo injected`", "$HOME", "it's", `back\slash`, `"quoted"`, "*", "~", "!x", "ø",
+	}
+	for _, id := range ids {
+		command := doctorCommand(id)
+		output, err := exec.Command(sh, "-c", stub+command).Output()
+		if err != nil {
+			t.Fatalf("sh -c %q: %v", command, err)
+		}
+		if string(output) != id {
+			t.Fatalf("hint %q passes %q back to the flag, want %q", command, output, id)
+		}
 	}
 }
 

@@ -292,10 +292,12 @@ func (c *checker) checkDiskSpace() {
 	// A shortfall is only worth failing on when the requirement behind it is
 	// certain. Below API 24 the emulator gates its 6 GiB minimum behind a
 	// feature flag, so a smaller configured partition may be honoured and this
-	// requirement may be an overestimate.
+	// requirement may be an overestimate. The report then states the minimum as
+	// an assumption rather than as what the emulator will do.
+	uncertain := (origin == sizeRaised || origin == sizeDefaulted || origin == sizeUnparseable) &&
+		derivedSizeIsUncertain(disk.Values)
 	shortfall := Failure
-	if (origin == sizeRaised || origin == sizeDefaulted || origin == sizeUnparseable) &&
-		derivedSizeIsUncertain(disk.Values) {
+	if uncertain {
 		shortfall = Warning
 	}
 
@@ -305,7 +307,7 @@ func (c *checker) checkDiskSpace() {
 			Severity: OK,
 			Name:     "disk space",
 			Detail: fmt.Sprintf("AVD %q needs %s for its userdata partition%s; %s has %s free",
-				c.options.AVD, formatGiB(required), describeOrigin(origin, formatGiB), measured, formatGiB(available)),
+				c.options.AVD, formatGiB(required), describeOrigin(origin, uncertain, formatGiB), measured, formatGiB(available)),
 		})
 	case disk.Created:
 		c.add(Result{
@@ -321,7 +323,7 @@ func (c *checker) checkDiskSpace() {
 			Severity: shortfall,
 			Name:     "disk space",
 			Detail: fmt.Sprintf("AVD %q needs %s to create its userdata partition%s but %s has %s free",
-				c.options.AVD, formatMiB(required), describeOrigin(origin, formatMiB), measured, formatMiB(available)),
+				c.options.AVD, formatMiB(required), describeOrigin(origin, uncertain, formatMiB), measured, formatMiB(available)),
 			Hint: c.shortfallHint(required-available, available, dataSize, measured, origin),
 		})
 	default:
@@ -329,7 +331,7 @@ func (c *checker) checkDiskSpace() {
 			Severity: Warning,
 			Name:     "disk space",
 			Detail: fmt.Sprintf("AVD %q needs %s for its userdata partition%s; %s has %s free, leaving only %s spare",
-				c.options.AVD, formatMiB(required), describeOrigin(origin, formatMiB), measured,
+				c.options.AVD, formatMiB(required), describeOrigin(origin, uncertain, formatMiB), measured,
 				formatMiB(available), formatMiB(available-required)),
 			Hint: fmt.Sprintf("free another %s on the volume holding %s, or point ANDROID_AVD_HOME at a larger volume",
 				formatMiB(comfortable-available), measured),
@@ -377,8 +379,10 @@ func (c *checker) addUnreadableAVD(disk avdDiskInfo, err error) {
 	})
 }
 
-// checkDiskSpaceWithoutAVD reports free space against the smallest requirement
-// any AVD can have. Without a named AVD the check cannot know which one will be
+// checkDiskSpaceWithoutAVD reports free space against the requirement of the
+// emulator's 6 GiB minimum, which every AVD from API 24 up is held to; below
+// that the minimum is feature-flagged, so it is not a floor for every AVD.
+// Without a named AVD the check cannot know which one will be
 // booted, so it never fails - but it must not stay silent either, because a
 // runner that has not created its AVD yet is exactly the situation this check
 // exists for.
@@ -467,15 +471,28 @@ func (c *checker) addMeasurementFailure(path string, err error) {
 }
 
 // describeOrigin states an assumption the requirement rests on, in the same
-// unit as the message carrying it.
-func describeOrigin(origin sizeOrigin, format func(uint64) string) string {
+// unit as the message carrying it. uncertain means the AVD targets an API level
+// where the emulator's minimum is feature-flagged (see derivedSizeIsUncertain),
+// so the minimum is stated as an assumption rather than as what the emulator
+// will do.
+func describeOrigin(origin sizeOrigin, uncertain bool, format func(uint64) string) string {
+	floor := format(emulatorDataPartitionFloor)
 	switch origin {
 	case sizeDefaulted:
-		return fmt.Sprintf(" (assuming the emulator's %s default, which that AVD does not set)", format(emulatorDataPartitionFloor))
+		if uncertain {
+			return fmt.Sprintf(" (assuming the emulator's %s default, which that AVD does not set and which may not hold for its pre-API 24 image)", floor)
+		}
+		return fmt.Sprintf(" (assuming the emulator's %s default, which that AVD does not set)", floor)
 	case sizeUnparseable:
-		return fmt.Sprintf(" (that AVD's disk.dataPartition.size is not a size the emulator accepts, so it uses its %s default)", format(emulatorDataPartitionFloor))
+		if uncertain {
+			return fmt.Sprintf(" (that AVD's disk.dataPartition.size is not a size the emulator accepts, so this assumes its %s default, which may not hold for that AVD's pre-API 24 image)", floor)
+		}
+		return fmt.Sprintf(" (that AVD's disk.dataPartition.size is not a size the emulator accepts, so it uses its %s default)", floor)
 	case sizeRaised:
-		return fmt.Sprintf(" (the emulator raises that AVD's smaller configured size to its %s minimum)", format(emulatorDataPartitionFloor))
+		if uncertain {
+			return fmt.Sprintf(" (assuming the emulator raises that AVD's smaller configured size to its %s minimum, which may not hold for its pre-API 24 image)", floor)
+		}
+		return fmt.Sprintf(" (the emulator raises that AVD's smaller configured size to its %s minimum)", floor)
 	case sizeCapped:
 		return " (that AVD configures an implausibly large size; comparing against the largest this check models)"
 	default: // sizeConfigured
@@ -500,9 +517,14 @@ func doctorCommand(avd string) string {
 	return "adbtest doctor --avd " + quoteArgument(avd)
 }
 
+// quoteArgument renders value as a single POSIX shell word. Single quotes are
+// the only quoting in which nothing expands: inside double quotes $(...),
+// backticks and $VAR still run, which a hint must not do when it is pasted or
+// executed by an automated consumer. POSIX syntax is the only one needed,
+// because doctor reaches its disk check only on Linux and macOS.
 func quoteArgument(value string) string {
 	if value == "" {
-		return `""`
+		return "''"
 	}
 	for _, character := range []byte(value) {
 		if character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
@@ -510,7 +532,7 @@ func quoteArgument(value string) string {
 			character == '_' {
 			continue
 		}
-		return strconv.Quote(value)
+		return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 	}
 	return value
 }
